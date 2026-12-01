@@ -155,6 +155,21 @@ def call_model(selected_model, models, messages, use_tools=True) -> Response:
     if not use_tools or not body.get("tools"):
         body.pop("tools", None)
 
+    headers = auth_headers(selected_model, model_config)
+
+    if SETTINGS.get("dump_api_payloads"):
+        print(f"request payload: {json.dumps(body, indent=2)}")
+
+    response = requests.post(model_config["url"], json=body, headers=headers)
+
+    # response.text rather than .json() so non-JSON error bodies can still be dumped
+    if SETTINGS.get("dump_api_payloads"):
+        print(f"response payload: {response.text}")
+
+    return response
+
+
+def auth_headers(selected_model, model_config) -> dict:
     # models with auth_required read their key from the env var named in api_key_env
     # (loaded from .env) and send it as a Bearer token, as both the Anthropic and
     # Unsloth Studio APIs expect
@@ -167,17 +182,7 @@ def call_model(selected_model, models, messages, use_tools=True) -> Response:
                 f"{selected_model} requires an API key: set {key_env} in .env"
             )
         headers["Authorization"] = f"Bearer {api_key}"
-
-    if SETTINGS.get("dump_api_payloads"):
-        print(f"request payload: {json.dumps(body, indent=2)}")
-
-    response = requests.post(model_config["url"], json=body, headers=headers)
-
-    # response.text rather than .json() so non-JSON error bodies can still be dumped
-    if SETTINGS.get("dump_api_payloads"):
-        print(f"response payload: {response.text}")
-
-    return response
+    return headers
 
 
 def invoke_tools(tool_calls, selected_model, models, messages: list) -> list:

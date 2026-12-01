@@ -13,13 +13,14 @@ Run with `poetry run harness-web`, then open http://127.0.0.1:8765
 """
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import requests
 from dotenv import load_dotenv
 from flask import Flask, jsonify, request, send_from_directory
 
-from harness.main import CONFIG_PATH, ENV_PATH, call_model
+from harness.main import CONFIG_PATH, ENV_PATH, auth_headers, call_model
 
 STATIC_DIR = Path(__file__).parent / "static"
 
@@ -49,11 +50,66 @@ def index():
     return send_from_directory(STATIC_DIR, "index.html")
 
 
+def models_url_for(config):
+    # the server's model list: .../v1/chat/completions -> .../v1/models
+    return config["url"].removesuffix("/chat/completions") + "/models"
+
+
+def normalise_model_id(model_id):
+    # Unsloth Studio lists Ollama models as "ollama/<name>:latest", while models.json
+    # uses the bare name
+    return model_id.removeprefix("ollama/").removesuffix(":latest")
+
+
+def fetch_server_statuses(models_url, headers):
+    # ask a model server which of its models are loaded. returns {model id: loaded},
+    # only for models whose server reports a status (llama.cpp router, Unsloth
+    # Studio); empty if the server is down or doesn't report one (e.g. Anthropic)
+    try:
+        response = requests.get(models_url, headers=headers, timeout=3)
+        response.raise_for_status()
+        entries = response.json().get("data", [])
+    except (requests.RequestException, ValueError):
+        return {}
+    return {
+        normalise_model_id(entry["id"]): entry["status"].get("value") == "loaded"
+        for entry in entries
+        if isinstance(entry.get("status"), dict)
+    }
+
+
+def model_load_statuses(models, names):
+    # {name: True/False/None} for each model, None when its server can't say.
+    # each server is asked once, in parallel, using the first of its models'
+    # auth settings
+    servers = {}
+    for name in names:
+        models_url = models_url_for(models[name])
+        if models_url not in servers:
+            try:
+                servers[models_url] = auth_headers(name, models[name])
+            except SystemExit:
+                continue  # API key not set, so the server can't be asked
+
+    with ThreadPoolExecutor() as pool:
+        results = pool.map(lambda item: fetch_server_statuses(*item), servers.items())
+        statuses = dict(zip(servers, results, strict=True))
+
+    load_statuses = {}
+    for name in names:
+        server_statuses = statuses.get(models_url_for(models[name]), {})
+        model_id = normalise_model_id(models[name]["message_body"]["model"])
+        load_statuses[name] = server_statuses.get(model_id)
+    return load_statuses
+
+
 @app.get("/api/models")
 def list_models():
     models = load_models()
     # only actual models, leaving out the agent-to-agent entry
-    return jsonify([name for name in models if "message_body" in models[name]])
+    names = [name for name in models if "message_body" in models[name]]
+    loaded = model_load_statuses(models, names)
+    return jsonify([{"name": name, "loaded": loaded[name]} for name in names])
 
 
 @app.post("/api/chat")

@@ -17,6 +17,8 @@
     --model1-accent: #2f9e74;
     --model2-bg: #ffffff;
     --model2-accent: #b9651f;
+    --model3-bg: #ffffff;
+    --model3-accent: #7b5bd6;
     --error-bg: #fdecec;
     --error-text: #a12626;
     --focus: #2f6fed;
@@ -34,6 +36,8 @@
       --model1-accent: #4cc493;
       --model2-bg: #1e2128;
       --model2-accent: #e39a55;
+      --model3-bg: #1e2128;
+      --model3-accent: #a88cf0;
       --error-bg: #3a1f22;
       --error-text: #f2a5a5;
       --focus: #6b9cf7;
@@ -59,8 +63,21 @@
     align-items: center;
     gap: 12px 20px;
   }
-  header h1 { font-size: 17px; margin: 0; margin-right: auto; }
+  header h1 { font-size: 17px; margin: 0; }
+  #settings {
+    border: 0;
+    margin: 0;
+    padding: 0;
+    min-width: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 20px;
+  }
   .setting { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .order { display: flex; align-items: center; gap: 14px; font-size: 13px; color: var(--muted); }
+  .order label { display: flex; align-items: center; gap: 5px; color: var(--text); cursor: pointer; }
+  .order input { margin: 0; accent-color: var(--user-bg); }
   .setting .dot { width: 9px; height: 9px; border-radius: 50%; }
   select, input[type="number"] {
     font: inherit;
@@ -106,6 +123,8 @@
   .msg.m0 .bubble { background: var(--model1-bg); border-left: 3px solid var(--model1-accent); }
   .msg.m1 .who { color: var(--model2-accent); }
   .msg.m1 .bubble { background: var(--model2-bg); border-left: 3px solid var(--model2-accent); }
+  .msg.m2 .who { color: var(--model3-accent); }
+  .msg.m2 .bubble { background: var(--model3-bg); border-left: 3px solid var(--model3-accent); }
 
   .msg.error { align-self: stretch; max-width: none; }
   .msg.error .bubble { background: var(--error-bg); color: var(--error-text); border-radius: 8px; }
@@ -163,19 +182,27 @@
 <body>
 <header>
   <h1>LLM Chat Room</h1>
-  <label class="setting"><span class="dot" style="background: var(--model1-accent)"></span>Model 1
-    <select id="model1"></select></label>
-  <label class="setting"><span class="dot" style="background: var(--model2-accent)"></span>Model 2
-    <select id="model2"></select></label>
-  <label class="setting">Turns
-    <input id="turns" type="number" min="1" max="50" value="2"></label>
+  <fieldset id="settings">
+    <label class="setting"><span class="dot" style="background: var(--model1-accent)"></span>Model 1
+      <select id="model1"></select></label>
+    <label class="setting"><span class="dot" style="background: var(--model2-accent)"></span>Model 2
+      <select id="model2"></select></label>
+    <label class="setting"><span class="dot" style="background: var(--model3-accent)"></span>Model 3
+      <select id="model3"><option value="">(none)</option></select></label>
+    <div class="order" role="radiogroup" aria-label="Who responds next">
+      <label><input type="radio" name="order" value="sequence" checked>Call models in sequence</label>
+      <label><input type="radio" name="order" value="random">Random model responds</label>
+    </div>
+    <label class="setting">Interactions
+      <input id="interactions" type="number" min="1" max="50" value="10"></label>
+  </fieldset>
 </header>
 
 <main id="scroller">
   <div class="thread" id="thread">
     <div class="empty" id="empty">
       <p><strong>Start a model-to-model conversation</strong></p>
-      <p>Your prompt goes to Model 1, its reply goes to Model 2, and they take turns.</p>
+      <p>Your prompt goes to the first model to respond, then the models reply to each other.</p>
     </div>
   </div>
 </main>
@@ -185,7 +212,7 @@
     <textarea id="prompt" rows="1" placeholder="Enter an initial prompt…" required></textarea>
     <button id="send" type="submit">Send</button>
   </form>
-  <div class="hint">Enter to send · Shift+Enter for a new line · each prompt starts a new conversation</div>
+  <div class="hint">Enter to send · Shift+Enter for a new line · each prompt starts a new conversation · 🟢 model is loaded</div>
 </footer>
 
 <script>
@@ -202,12 +229,20 @@
   async function loadModels() {
     try {
       const res = await fetch("/api/models");
-      const names = await res.json();
-      for (const select of [$("model1"), $("model2")]) {
-        for (const name of names) select.add(new Option(name, name));
+      const models = await res.json();
+      const names = models.map((m) => m.name);
+      // models loaded on their server when the page opened get a green circle
+      for (const select of [$("model1"), $("model2"), $("model3")]) {
+        for (const { name, loaded } of models) {
+          const option = new Option(loaded ? `🟢 ${name}` : name, name);
+          if (loaded) option.title = "Loaded";
+          select.add(option);
+        }
       }
-      // default to two different models when there are at least two
+      // default to different models where there are enough; model 3 has a
+      // "(none)" option first, so its index is offset by one
       if (names.length > 1) $("model2").selectedIndex = 1;
+      if (names.length > 2) $("model3").selectedIndex = 3;
     } catch (err) {
       addError(`Could not load models: ${err.message}`);
     }
@@ -258,7 +293,7 @@
     sendButton.classList.toggle("stop", value);
     sendButton.type = value ? "button" : "submit";
     promptBox.disabled = value;
-    for (const id of ["model1", "model2", "turns"]) $(id).disabled = value;
+    $("settings").disabled = value;
     if (!value) promptBox.focus();
   }
 
@@ -274,35 +309,74 @@
     return data.reply;
   }
 
-  // the prompt goes to model 1, each reply becomes the next model's prompt.
-  // each model keeps its own history: its replies are "assistant", the other's "user"
+  // the participating models, one per filled-in slot. slot is the dropdown number
+  // (0-2), used for colours; label tells duplicates apart when a model is picked twice
+  function getParticipants() {
+    const slots = ["model1", "model2", "model3"]
+      .map((id, slot) => ({ slot, name: $(id).value }))
+      .filter((p) => p.name);
+    for (const p of slots) {
+      const twin = slots.filter((q) => q.name === p.name).length > 1;
+      p.label = twin ? `${p.name} (${p.slot + 1})` : p.name;
+    }
+    return slots;
+  }
+
+  // picks who responds next: the next slot in order, or a random one other than
+  // the model that just spoke, so no model replies to itself
+  function nextSpeaker(participants, turn, lastSpeaker, order) {
+    if (order === "sequence") return turn % participants.length;
+    const choices = participants.map((_, i) => i).filter((i) => i !== lastSpeaker);
+    return choices[Math.floor(Math.random() * choices.length)];
+  }
+
+  // builds the messages for one model from the shared transcript: its own replies
+  // are "assistant", everyone else's are "user", labelled with who said them.
+  // consecutive messages from others are merged, since some chat templates
+  // require user and assistant roles to alternate
+  function messagesFor(speaker, transcript) {
+    const messages = [];
+    for (const entry of transcript) {
+      const own = entry.speaker === speaker;
+      const role = own ? "assistant" : "user";
+      const content = own ? entry.text : `[${entry.label}]: ${entry.text}`;
+      const last = messages[messages.length - 1];
+      if (last && last.role === role) last.content += `\n\n${content}`;
+      else messages.push({ role, content });
+    }
+    return messages;
+  }
+
+  // the prompt goes to the first model to respond, then models take turns replying
+  // to the conversation so far, in sequence or at random
   async function runConversation(initialPrompt) {
-    const models = [$("model1").value, $("model2").value];
-    const turns = Math.max(1, parseInt($("turns").value, 10) || 1);
-    const histories = [[], []];
+    const participants = getParticipants();
+    const order = document.querySelector('input[name="order"]:checked').value;
+    const interactions = Math.max(1, parseInt($("interactions").value, 10) || 1);
+    const transcript = [{ speaker: null, label: "user", text: initialPrompt }];
 
     if (conversations++ > 0) addDivider("New conversation");
     addMessage("user", "You", initialPrompt);
 
     controller = new AbortController();
     setRunning(true);
-    let prompt = initialPrompt;
+    let lastSpeaker = null;
     try {
-      for (let turn = 0; turn < turns; turn++) {
-        const i = turn % 2;
-        histories[i].push({ role: "user", content: prompt });
+      for (let turn = 0; turn < interactions; turn++) {
+        const i = nextSpeaker(participants, turn, lastSpeaker, order);
+        const p = participants[i];
 
-        const pending = addTyping(`[${models[i]}]`, i);
+        const pending = addTyping(`[${p.label}]`, p.slot);
         let reply;
         try {
-          reply = await callModel(models[i], histories[i], controller.signal);
+          reply = await callModel(p.name, messagesFor(i, transcript), controller.signal);
         } finally {
           pending.remove();
         }
 
-        histories[i].push({ role: "assistant", content: reply });
-        addMessage("model", `[${models[i]}]`, reply || "(empty reply)", i);
-        prompt = reply;
+        transcript.push({ speaker: i, label: p.label, text: reply });
+        addMessage("model", `[${p.label}]`, reply || "(empty reply)", p.slot);
+        lastSpeaker = i;
       }
     } catch (err) {
       if (err.name === "AbortError") addDivider("Stopped");
